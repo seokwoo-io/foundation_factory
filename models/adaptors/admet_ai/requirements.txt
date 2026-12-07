@@ -1,0 +1,6 @@
+# admet-ai 2.x bundles its trained Chemprop v2 ensembles inside the wheel
+# (admet_ai/resources/models/admet_{classification,regression}/model_{0..4}.pt),
+# so the manifest declares no separate weights. Pin the version: it pins the models.
+admet-ai==2.0.1
+numpy
+pandas

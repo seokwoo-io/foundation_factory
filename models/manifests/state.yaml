@@ -1,0 +1,179 @@
+schema_version: 1
+id: state
+name: State (Arc Institute)
+category: perturbation
+description: >
+  Arc Institute's State virtual-cell model. Two parts, selected by variant.
+  State Embedding (SE, variant se-600m, task `embed`): per-cell embeddings from any
+  human scRNA-seq h5ad (expression in .X, gene symbols in var). State Transition
+  (ST, variants st-*, task `predict_perturbation`): given cells that include
+  non-targeting controls, predicts each cell's expression under the perturbation
+  in its obs label (Replogle CRISPRi gene knockdowns in K562). ST-SE variants take
+  obsm['X_state'] produced by `embed` with write_h5ad=true; ST-HVG variants take
+  obsm['X_hvg']. Non-commercial use only (code CC BY-NC-SA 4.0, weights under the
+  Arc Research Institute State Model Non-Commercial License + Acceptable Use Policy).
+license: "code: CC-BY-NC-SA-4.0; weights: Arc Research Institute State Model Non-Commercial License (non-commercial only)"
+source:
+  homepage: https://huggingface.co/arcinstitute
+  paper: https://www.biorxiv.org/content/10.1101/2025.06.26.661135
+  code: https://github.com/ArcInstitute/state
+
+adapter:
+  path: models/adaptors/state
+  entrypoint: adapter:StateAdapter
+
+runtime:
+  python: "3.11"
+  dockerfile: models/adaptors/state/Dockerfile
+  requirements: models/adaptors/state/requirements.txt
+  env:
+    HF_HUB_OFFLINE: "1"
+    TRANSFORMERS_OFFLINE: "1"
+    WANDB_MODE: disabled
+  startup_timeout_s: 1200
+  request_timeout_s: 7200
+  idle_ttl_s: 600
+
+resources:   # every variant overrides this
+  gpu: {count: 1, memory_mb: 12000}
+  cpu: 8
+  memory_mb: 64000
+
+weights: []
+
+params:
+  kind: se
+
+tasks:
+  embed:
+    description: >
+      State Embedding. Variant se-600m only. Embeds every cell of the h5ad; rows of the
+      output follow obs_names. X may be raw counts or log1p-normalised; genes are matched
+      by symbol (var index or the best-overlapping var column) to the model's protein
+      embeddings. Set write_h5ad=true to also get a copy of the input with
+      obsm[embed_key], which is the input of `predict_perturbation` on an ST-SE variant.
+    input:
+      format: h5ad
+      fields:
+        h5ad_path: {type: path, required: true, description: "AnnData; expression in .X, human gene symbols in var"}
+    output:
+      format: npy
+      fields:
+        embeddings: "n_cells x 2058 float32 (2048 cell embedding + 10 dataset embedding); embeddings.index.json holds obs_names"
+        embedded_h5ad: "optional (write_h5ad=true): input h5ad + obsm[embed_key]"
+    params:
+      batch_size: {type: int, default: 32, description: "cells per forward pass (each cell is a 2048-gene sentence)"}
+      write_h5ad: {type: bool, default: false, description: "also write the input h5ad with obsm[embed_key]"}
+      embed_key: {type: string, default: X_state, description: "obsm key used when write_h5ad=true"}
+      seed: {type: int, default: 0, description: "State samples each cell's gene sentence at random; same seed + same file + same batch_size = same embeddings (other seeds: cosine ~0.985 per cell)"}
+  predict_perturbation:
+    description: >
+      State Transition. Variants st-* only. For every cell, samples control cells of the
+      same cell type from the input, and predicts that cell's state under the perturbation
+      named in obs[pert_col] (control-labelled cells are simulated too). To simulate
+      perturbations that are not in the data, pass controls only plus all_perts=true or
+      perturbations=[...]. Unknown perturbation labels are rejected unless
+      allow_unknown_perts=true (then they fall back to the control vector, as the State CLI does).
+    input:
+      format: h5ad
+      fields:
+        h5ad_path:
+          type: path
+          required: true
+          description: >
+            AnnData with obs[pert_col] (must contain control_pert cells), the checkpoint's batch
+            column (Replogle: pert_col gene, batch gem_group), optionally its cell-type column
+            (Replogle: cell_line; controls are sampled within a cell type), and obsm['X_state'] (ST-SE; from `embed`) or obsm['X_hvg'] (ST-HVG). ST-HVG only:
+            if obsm['X_hvg'] is absent it is built from .X (raw counts -> normalize to 10k + log1p;
+            otherwise .X is taken as log1p-normalised) using gene-symbol var_names.
+    output:
+      format: h5ad
+      fields:
+        predicted_h5ad: >
+          new AnnData, one row per simulated cell (input order, then virtual cells):
+          X = predicted log1p expression of the checkpoint's 2000 HVGs (var_names = gene symbols);
+          obsm[embed_key] = predicted embedding (ST-SE) or the same HVG prediction (ST-HVG);
+          obs = input obs + state_virtual, state_is_control
+        delta_vs_predicted_control: "inline; per perturbation: n_cells, top up/down genes (mean shift vs predicted control cells of the same cell type)"
+    params:
+      pert_col: {type: string, default: null, description: "obs column with perturbation labels (default: checkpoint config, Replogle: gene)"}
+      control_pert: {type: string, default: null, description: "control label (default: checkpoint config, Replogle: non-targeting)"}
+      celltype_col: {type: string, default: null, description: "obs column to group controls by (default: checkpoint config, Replogle: cell_line)"}
+      batch_col: {type: string, default: null, description: "obs batch column (default: checkpoint config, Replogle: gem_group)"}
+      embed_key: {type: string, default: null, description: "obsm key with model inputs (default by variant: X_state or X_hvg)"}
+      perturbations: {type: list, default: null, description: "simulate these perturbations by cloning control cells (virtual cells are appended)"}
+      all_perts: {type: bool, default: false, description: "clone controls for every perturbation the checkpoint knows; use with virtual_cells_per_pert"}
+      virtual_cells_per_pert: {type: int, default: 64, description: "control cells cloned per virtual perturbation"}
+      allow_unknown_perts: {type: bool, default: false}
+      max_set_len: {type: int, default: null, description: "cells per forward pass; default = trained cell_set_len"}
+      seed: {type: int, default: 42}
+      top_k: {type: int, default: 10, description: "genes listed per perturbation in the inline summary"}
+      max_summary_perts: {type: int, default: 20}
+
+default_variant: se-600m
+variants:
+  se-600m:
+    tasks: [embed]
+    description: State Embedding 600M (epoch 16 checkpoint). Serves `embed`.
+    params: {kind: se, checkpoint: se600m_epoch16.ckpt}
+    resources:
+      # measured gpu_peak_mb at batch_size 32: 7462 (9591 without cache release); scales with batch_size
+      gpu: {count: 1, memory_mb: 12000}
+      cpu: 8
+      memory_mb: 64000
+    weights:
+      - name: se
+        source: huggingface
+        repo_id: arcinstitute/SE-600M
+        revision: 5a9a80f44f7ce32ce57059933ef0d735d7c10ce5
+        allow_patterns: ["se600m_epoch16.ckpt", "protein_embeddings.pt", "config.yaml", "*.md"]
+  st-se-replogle-k562:
+    tasks: [predict_perturbation]
+    description: >
+      State Transition on SE-600M embeddings, Replogle-Nadig CRISPRi, K562 few-shot split
+      (fewshot/k562/checkpoints/best.ckpt). Serves `predict_perturbation`; input needs obsm['X_state'].
+    params: {kind: st, run_dir: fewshot/k562, checkpoint: checkpoints/best.ckpt, embed_key: X_state}
+    resources:
+      # measured gpu_peak_mb 229 (torch allocations only); margin covers the CUDA context
+      gpu: {count: 1, memory_mb: 1500}
+      cpu: 4
+      memory_mb: 24000
+    weights:
+      - name: st_se_replogle
+        source: huggingface
+        repo_id: arcinstitute/ST-SE-Replogle
+        revision: 0fa8874b6e3bdf909b09c53c97ad5dc58b18a08f
+        allow_patterns:
+          - fewshot/k562/config.yaml
+          - fewshot/k562/var_dims.pkl
+          - fewshot/k562/pert_onehot_map.pt
+          - fewshot/k562/batch_onehot_map.pkl
+          - fewshot/k562/cell_type_onehot_map.pkl
+          - fewshot/k562/data_module.torch
+          - fewshot/k562/checkpoints/best.ckpt
+          - "*.md"
+  st-hvg-replogle-k562:
+    tasks: [predict_perturbation]
+    description: >
+      State Transition on 2000 HVGs (log1p), Replogle-Nadig CRISPRi, K562 few-shot split.
+      Serves `predict_perturbation`; input needs obsm['X_hvg'] in the training gene order.
+    params: {kind: st, run_dir: fewshot/k562, checkpoint: checkpoints/best.ckpt, embed_key: X_hvg}
+    resources:
+      # measured gpu_peak_mb 229 (torch allocations only); margin covers the CUDA context
+      gpu: {count: 1, memory_mb: 1500}
+      cpu: 4
+      memory_mb: 24000
+    weights:
+      - name: st_hvg_replogle
+        source: huggingface
+        repo_id: arcinstitute/ST-HVG-Replogle
+        revision: 60c3810286eb3ac36387b6eeb0b5b921cc3576e0
+        allow_patterns:
+          - fewshot/k562/config.yaml
+          - fewshot/k562/var_dims.pkl
+          - fewshot/k562/pert_onehot_map.pt
+          - fewshot/k562/batch_onehot_map.pkl
+          - fewshot/k562/cell_type_onehot_map.pkl
+          - fewshot/k562/data_module.torch
+          - fewshot/k562/checkpoints/best.ckpt
+          - "*.md"

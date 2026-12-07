@@ -1,0 +1,111 @@
+schema_version: 1
+id: txpert
+name: TxPert
+category: perturbation
+description: >-
+  Graph-supported prediction of the transcriptional response to CRISPRi gene knockdowns
+  in K562 (Valence Labs / Recursion), released checkpoints trained on Replogle 2022 K562
+  essential-gene Perturb-seq. Input: gene symbols from the model's fixed 9,853-gene
+  perturbation vocabulary; output: predicted log-normalised expression and delta vs the
+  K562 non-targeting control over the dataset's 5,000 highly variable genes.
+  K562 only; the control state is the bundled one (no user-supplied cells).
+license: Recursion Non-Commercial End User License Agreement (code and checkpoints; non-commercial use only, see license.pdf in the code repository)
+source:
+  homepage: https://github.com/valence-labs/TxPert
+  paper: https://doi.org/10.1101/2025.05.20.655154
+  code: https://github.com/valence-labs/TxPert
+
+adapter:
+  path: models/adaptors/txpert
+  entrypoint: adapter:TxPertAdapter
+
+runtime:
+  python: "3.12"
+  dockerfile: models/adaptors/txpert/Dockerfile
+  requirements: models/adaptors/txpert/requirements.txt
+  startup_timeout_s: 900
+  request_timeout_s: 1800
+  idle_ttl_s: 600
+
+resources:
+  gpu: {count: 1, memory_mb: 2000}   # measured peak 921 MB (GAT, whole vocabulary, batch_size 512)
+  cpu: 4
+  memory_mb: 16000
+
+weights:
+  # TxPert is not pip-installable in a usable way (no package data, ~300 unrelated pins),
+  # so the repository at a pinned commit is fetched like a weight and put on sys.path.
+  # It also carries the knowledge graphs (data/graphs) and the gene vocabularies.
+  - name: code
+    source: url
+    url: https://codeload.github.com/valence-labs/TxPert/zip/08d82eea86746b044cf7531f4ec8c5f60e1cb73f
+    filename: txpert-code.zip
+    extract: true
+  # K562_unseen_pert_{gat,exphormer,exphormer_mg}.ckpt and K562_unseen_cell_gat.ckpt
+  - name: checkpoints
+    source: url
+    url: https://zenodo.org/api/records/15420279/files/checkpoints.zip/content
+    filename: checkpoints.zip
+    extract: true
+  # de_adata_test.h5ad (control cells, gene order, measured responses) + splits/*.pkl
+  - name: data
+    source: url
+    url: https://zenodo.org/api/records/15420279/files/K562_single_cell_line.zip/content
+    filename: K562_single_cell_line.zip
+    extract: true
+
+params:
+  config_name: config-gat           # configs/<name>.yaml in the TxPert repository
+  checkpoint_name: K562_unseen_pert_gat.ckpt
+
+tasks:
+  predict_perturbation:
+    description: >-
+      Predict the K562 expression profile after knocking down each requested gene
+      (or gene combination). One row per perturbation.
+    input:
+      format: json
+      fields:
+        perturbations:
+          type: list
+          required: true
+          description: >-
+            Gene symbols, e.g. ["SMG5", "RPL3"]. An item may itself be a list of symbols
+            (or "A+B") for a combination. Must be in the model's perturbation vocabulary
+            (see list_perturbations).
+    output:
+      format: npy
+      fields:
+        predicted_delta: "n_perturbations x 5000 float32, predicted minus control (log1p-normalised); + index.json"
+        predicted_expression: "n_perturbations x 5000 float32, predicted log1p-normalised expression; + index.json"
+        control_expression: "1 x 5000 float32, the K562 control profile used as model input"
+        n_perturbations: int
+        n_genes: int
+        perturbations: "per perturbation: split (train/val/test/not_in_dataset), top up/down genes, and, when measured in the bundled data, pearson of predicted vs observed delta"
+    params:
+      top_k: {type: int, default: 20, description: number of up and down genes listed inline per perturbation}
+      batch_size: {type: int, default: 256}
+  list_perturbations:
+    description: List the gene symbols the model can be asked about, with their role in the released train/val/test split.
+    input: {format: json, fields: {}}
+    output:
+      format: json
+      fields:
+        n_perturbations: int
+        counts_by_split: object
+        perturbations: "artifact perturbations.json: [{gene, split, in_string_graph, measured}]"
+
+default_variant: gat
+variants:
+  gat:
+    description: GAT over STRINGdb (K562 unseen-perturbation checkpoint).
+    resources: {gpu: {count: 1, memory_mb: 2000}, cpu: 4, memory_mb: 16000}
+    params: {config_name: config-gat, checkpoint_name: K562_unseen_pert_gat.ckpt}
+  exphormer:
+    description: Exphormer graph transformer over STRINGdb.
+    resources: {gpu: {count: 1, memory_mb: 2500}, cpu: 4, memory_mb: 16000}   # measured peak 1470 MB
+    params: {config_name: config-exphormer, checkpoint_name: K562_unseen_pert_exphormer.ckpt}
+  exphormer-mg:
+    description: Multi-graph Exphormer over STRINGdb + GO.
+    resources: {gpu: {count: 1, memory_mb: 3000}, cpu: 4, memory_mb: 16000}   # measured peak 1884 MB
+    params: {config_name: config-exphormer-mg, checkpoint_name: K562_unseen_pert_exphormer_mg.ckpt}

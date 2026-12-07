@@ -1,0 +1,93 @@
+schema_version: 1
+id: gears
+name: GEARS
+category: perturbation
+description: >-
+  Predicts the mean post-perturbation transcriptome (5,054 genes) for single-gene and two-gene
+  perturbations, including genes and combinations never perturbed experimentally (generalises
+  through a GO-derived gene graph; 9,853 perturbable genes). Official checkpoint trained on
+  Norman et al. 2019 Perturb-seq: CRISPRa (gene activation / overexpression) in K562 cells, so
+  predictions describe activating the listed genes in K562. Output is log1p normalised expression.
+license: mit
+source:
+  homepage: https://github.com/snap-stanford/GEARS
+  paper: https://doi.org/10.1038/s41587-023-01905-6
+  code: https://github.com/snap-stanford/GEARS
+
+adapter:
+  path: models/adaptors/gears
+  entrypoint: adapter:GearsAdapter
+
+runtime:
+  python: "3.11"
+  dockerfile: models/adaptors/gears/Dockerfile
+  requirements: models/adaptors/gears/requirements.txt
+  startup_timeout_s: 600          # measured cold load: ~17 s
+  request_timeout_s: 3600
+  idle_ttl_s: 600
+
+resources:
+  gpu: {count: 1, memory_mb: 4096}   # measured gpu_peak_mb 2798-2812 (300 control cells per forward pass)
+  cpu: 4
+  memory_mb: 8000                    # measured peak RSS 5.2 GB (AnnData is read at load)
+
+# All four files are from the GEARS deposit on Harvard Dataverse.
+# Dataverse occasionally answers 403 / an HTML page; re-run `fm-serve download gears`.
+weights:
+  - name: main                    # model_ckpt/{config.pkl, model.pt}; GO + co-expression graphs are inside config.pkl
+    source: url
+    url: https://dataverse.harvard.edu/api/access/datafile/6979956
+    filename: model_ckpt.zip
+    sha256: ea12bee575766b17bd173bc0dc3bfbeeb6dac6af875157c4ef20682127dbb7a7
+    extract: true
+  - name: data                    # norman_umi_go/: training AnnData (gene order, control cells). 1.1 GB download, 7.1 GB extracted
+    source: url
+    url: https://dataverse.harvard.edu/api/access/datafile/6979957
+    filename: gears_umi_go.tar.gz
+    sha256: 25057a697906d34fdfdc070d2dfe22c2f1d256f3c12c028dae4f569a46824d6f
+    extract: true
+  - name: gene2go                 # gene -> GO terms; with pert_genes defines the perturbation index
+    source: url
+    url: https://dataverse.harvard.edu/api/access/datafile/6153417
+    filename: gene2go_all.pkl
+    sha256: f145c5e84a53048d87942a417d870a4f2d8db50200b96e492b358c13aba8c771
+  - name: pert_genes              # default perturbation gene list (default_pert_graph=True)
+    source: url
+    url: https://dataverse.harvard.edu/api/access/datafile/6934320
+    filename: essential_all_data_pert_genes.pkl
+    sha256: 46c3dfe354d8ad5c0da22c69f3d0ca451987b1a61ed9d984279b22b9565ff8d7
+
+params:
+  dataset: norman_umi_go          # directory inside the `data` weight
+  checkpoint_dir: model_ckpt      # directory inside the `main` weight
+  default_pert_graph: true
+
+tasks:
+  predict_perturbation:
+    description: >-
+      Predict mean expression after activating one gene or a pair of genes in K562. Each prediction
+      is the model output averaged over the same sampled control cells; subtract control_mean to get
+      the predicted effect. Gene symbols are case-sensitive HGNC symbols; genes outside the model's
+      perturbation list are rejected with the offending symbols listed.
+    input:
+      format: json
+      fields:
+        perturbations:
+          type: list
+          required: true
+          description: >-
+            list of perturbations, each a list of 1-2 gene symbols, e.g. [["FEV"], ["FEV", "AHR"]]
+            ("FEV+AHR" strings are also accepted). Exact repeats are dropped.
+    output:
+      format: npy
+      fields:
+        n_perturbations: int
+        n_genes: int
+        top_changes: "per perturbation (first 100): {up: [{gene, delta}], down: [...]} vs control_mean, top_k each"
+        genes_not_perturbed_in_training_data: "requested genes absent from the training perturbations (extrapolation); omitted when empty"
+        predicted_expression: "artifact, n_perturbations x 5054 float32; rows = perturbation names ('FEV+AHR'), cols = gene symbols (predicted_expression.index.json)"
+        control_mean: "artifact, 1 x 5054 float32; mean of the sampled control cells"
+    params:
+      top_k: {type: int, default: 20, description: "genes per direction in the inline top_changes summary (0 = no summary, max 500)"}
+      seed: {type: int, default: 0, description: "seed for sampling control cells; same seed -> same result (GPU float noise ~1e-6)"}
+      n_control_cells: {type: int, default: 300, description: "control cells sampled (with replacement, out of 7353) and averaged over; 300 is the GEARS default"}

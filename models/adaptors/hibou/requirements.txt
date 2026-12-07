@@ -1,0 +1,7 @@
+torch==2.7.0
+torchvision==0.22.0
+# Hibou's remote code imports transformers.onnx, removed in transformers 5
+transformers>=4.51,<5
+pillow
+numpy
+safetensors

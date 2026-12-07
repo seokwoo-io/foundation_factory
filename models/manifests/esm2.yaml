@@ -1,0 +1,95 @@
+schema_version: 1
+id: esm2
+name: ESM-2
+category: protein
+description: >-
+  Meta ESM-2 protein language model (masked LM on UniRef50/90). Turns amino-acid sequences
+  into one embedding per protein (mean over residues, special tokens excluded) and
+  optionally per-residue embeddings. Representation only: it does not predict structure,
+  function or binding. Sequences longer than 1022 residues exceed the training context
+  and are rejected unless params.truncate=true.
+license: mit
+source:
+  homepage: https://huggingface.co/facebook/esm2_t33_650M_UR50D
+  paper: https://www.science.org/doi/10.1126/science.ade2574
+  code: https://github.com/facebookresearch/esm
+
+adapter:
+  path: models/adaptors/esm2
+  entrypoint: adapter:Esm2Adapter
+
+runtime:
+  python: "3.11"
+  dockerfile: models/adaptors/esm2/Dockerfile
+  requirements: models/adaptors/esm2/requirements.txt
+  startup_timeout_s: 900
+  request_timeout_s: 3600
+  idle_ttl_s: 600
+
+resources:
+  gpu: {count: 1, memory_mb: 8000}
+  cpu: 4
+  memory_mb: 16000
+
+params:
+  batch_size: 8
+  max_residues: 1022      # model context is 1024 tokens including <cls> and <eos>
+
+tasks:
+  embed:
+    description: >-
+      Embed protein sequences. One vector per sequence (pooled over residues) and,
+      with params.per_residue=true, the full residue x d matrix per sequence as well.
+    input:
+      format: json
+      description: Amino-acid sequences (standard 20 letters plus X/B/U/Z/O); inline list or a FASTA file.
+      fields:
+        sequences: {type: "list[string]", required: false, description: "inline sequences"}
+        ids: {type: "list[string]", required: false, description: "labels for inline sequences; defaults to seq_<i>"}
+        fasta_path: {type: path, required: false, description: "FASTA file; record ids become row labels"}
+    output:
+      format: npy
+      fields:
+        embeddings: "n_sequences x d float32 (d: 150m=640, 650m=1280, 3b=2560), rows in input order"
+        embeddings_index: "sequence ids for the rows"
+        per_residue: "(params.per_residue) one <id>.npy of shape length x d per sequence, under per_residue/"
+    params:
+      pooling: {type: string, default: mean, description: "mean (over residues, special tokens excluded) or cls (<cls> token)"}
+      layer: {type: int, default: null, description: "transformer layer to read; default is the last layer"}
+      per_residue: {type: bool, default: false}
+      batch_size: {type: int, default: 8}
+      truncate: {type: bool, default: false, description: "truncate sequences longer than max_residues instead of rejecting them"}
+
+default_variant: 650m
+variants:
+  150m:
+    description: esm2_t30_150M_UR50D, 30 layers, 640-d, 0.6 GB weights.
+    params: {hidden_dim: 640, n_layers: 30}
+    resources: {gpu: {count: 1, memory_mb: 4000}, cpu: 4, memory_mb: 8000}
+    weights:
+      - name: 150m
+        source: huggingface
+        repo_id: facebook/esm2_t30_150M_UR50D
+        revision: a695f6045e2e32885fa60af20c13cb35398ce30c
+        allow_patterns: ["config.json", "model.safetensors", "tokenizer_config.json", "vocab.txt", "special_tokens_map.json"]
+  650m:
+    description: esm2_t33_650M_UR50D, 33 layers, 1280-d, 2.5 GB weights.
+    params: {hidden_dim: 1280, n_layers: 33}
+    resources: {gpu: {count: 1, memory_mb: 8000}, cpu: 4, memory_mb: 16000}
+    weights:
+      - name: 650m
+        source: huggingface
+        repo_id: facebook/esm2_t33_650M_UR50D
+        revision: 08e4846e537177426273712802403f7ba8261b6c
+        allow_patterns: ["config.json", "model.safetensors", "tokenizer_config.json", "vocab.txt", "special_tokens_map.json"]
+  3b:
+    description: esm2_t36_3B_UR50D, 36 layers, 2560-d, about 11 GB weights (pytorch_model.bin only on the Hub).
+    params: {hidden_dim: 2560, n_layers: 36, batch_size: 2}
+    resources: {gpu: {count: 1, memory_mb: 20000}, cpu: 8, memory_mb: 48000}
+    weights:
+      - name: 3b
+        source: huggingface
+        repo_id: facebook/esm2_t36_3B_UR50D
+        revision: 476b639933c8baad5ad09a60ac1a87f987b656fc
+        # sharded checkpoint: the shards need their *.index.json to be loadable
+        allow_patterns: ["config.json", "pytorch_model*.bin", "pytorch_model.bin.index.json", "model*.safetensors", "model.safetensors.index.json", "tokenizer_config.json", "vocab.txt", "special_tokens_map.json"]

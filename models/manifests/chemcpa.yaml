@@ -1,0 +1,117 @@
+schema_version: 1
+id: chemcpa
+name: chemCPA
+version: "0.1"
+category: drug_response
+description: >-
+  chemCPA (Hetzel et al., NeurIPS 2022): predicted post-treatment expression for a small molecule at a dose
+  in one of the three sci-Plex3 cell lines (A549, K562, MCF7). Control (DMSO) cells of the bundled sci-Plex
+  dataset are the basal population; output is the mean and variance over them for 977 L1000 genes
+  (log1p-normalised). Drugs are encoded from RDKit2D descriptors, so any SMILES can be given besides the
+  187 sci-Plex drug names. Doses are nanomolar; the checkpoint was trained on 10/100/1000/10000 nM.
+  When a requested condition exists in the dataset, the response reports R2 of the prediction against the
+  observed treated mean next to the control-mean baseline, so the caller can judge the prediction.
+license: mit
+source:
+  homepage: https://github.com/theislab/chemCPA
+  paper: https://openreview.net/forum?id=vRrFVHxFiXJ
+  code: https://github.com/theislab/chemCPA/tree/7c82b787db98ec706bb32c41ad97381a256f70ff
+
+adapter:
+  path: models/adaptors/chemcpa
+  entrypoint: adapter:ChemCPAAdapter
+
+runtime:
+  python: "3.10"
+  dockerfile: models/adaptors/chemcpa/Dockerfile
+  requirements: models/adaptors/chemcpa/requirements.txt
+  startup_timeout_s: 600
+  request_timeout_s: 900
+  idle_ttl_s: 600
+
+resources:
+  # gpu: measured metrics.gpu_peak_mb = 52 MB, plus margin (the model is tiny; the data lives in host RAM)
+  gpu: {count: 1, memory_mb: 2000}
+  cpu: 4
+  # host RAM: the sci-Plex control cells, per-condition means and the drug table are kept in memory
+  memory_mb: 16000
+
+weights:
+  - name: main
+    source: url
+    url: https://f003.backblazeb2.com/file/chemCPA-models/chemCPA_models.zip
+    filename: chemCPA_models.zip
+    sha256: 322606b8a209de44228cf51d9930e4173b21a79dfc780fab3c1a2f1e916bec8f
+    extract: true
+  - name: configs
+    source: url
+    url: https://f003.backblazeb2.com/file/chemCPA-models/finetuning_num_genes.json
+    filename: finetuning_num_genes.json
+    sha256: 8d38a3efc05acd588a7c4ab7bcca7b7cbc81936406259b9594860b33b1708f27
+  - name: data
+    source: url
+    url: https://f003.backblazeb2.com/file/chemCPA-datasets/sciplex_complete_middle_subset_lincs_genes.h5ad
+    filename: sciplex_complete_middle_subset_lincs_genes.h5ad
+    sha256: 5d702dbc8da732e0434476319a2324d500e00e0bb4caf7b7612d5a1bf1e6b3bd
+  - name: drug_embeddings
+    # rdkit2D_embedding_lincs_trapnell.parquet, Google Drive id 1Ow5wN5wC_brE75lBA2ALq_khRA0YeDqH
+    source: url
+    url: https://drive.usercontent.google.com/download?id=1Ow5wN5wC_brE75lBA2ALq_khRA0YeDqH&export=download&confirm=t
+    filename: rdkit2D_embedding_lincs_trapnell.parquet
+    sha256: 31ea4f666a78f5be6a37d0ce0b77ddc693d413ad349a460a658bac02527d3e9e
+
+params:
+  # which released checkpoint to serve; see chemCPA_models/README.md in weight 'main'
+  config_hash: 27b401db1845eea26c102fb614df9c33
+
+tasks:
+  predict_perturbation:
+    description: >-
+      Predicted post-treatment expression for each requested (drug, dose, cell line). Control cells of the
+      requested cell line are pushed through the autoencoder with the drug and dose added in latent space;
+      the returned row is the mean (and, in the second artifact, the predicted variance) over those cells.
+    input:
+      format: json
+      fields:
+        perturbations:
+          type: list
+          required: true
+          description: >-
+            [{"drug": <sci-Plex drug name or SMILES>, "dose": <nM>, "cell_line": "A549"|"K562"|"MCF7"}, ...];
+            at most 2000 entries. Run task list_perturbations for the valid names, cell lines and doses.
+    output:
+      format: npy
+      fields:
+        predicted_mean: "n_perturbations x 977 float32 (rows = '<cell line>_<drug>_<dose>nM', cols = gene symbols)"
+        predicted_variance: "n_perturbations x 977 float32, the model's variance head"
+        control_mean: "n_perturbations x 977 float32, observed mean of the control cells used"
+        perturbations: "inline: per perturbation the top-k up/down genes vs control and, if the condition was measured, R2 vs observed with the control baseline"
+    params:
+      n_control_cells: {type: int, default: 500, description: "control cells used as basal population (1-20000); all available are used when fewer"}
+      seed: {type: int, default: 0, description: seed for subsampling the control cells}
+      top_k: {type: int, default: 20, description: "genes per direction in the inline summary (1-200)"}
+      control_pool: {type: str, default: cell_line, description: "'cell_line' (controls of the requested line) or 'all' (all three lines, as in the paper's evaluation)"}
+      control_split: {type: str, default: test, description: "'test' (held-out control cells, as in the paper) or 'all'"}
+  list_perturbations:
+    description: >-
+      The valid inputs: sci-Plex drug names with SMILES and pathway, the cell lines, the trained doses, every
+      measured (cell line, drug, dose) condition, and whether arbitrary SMILES are supported in this install.
+    input: {format: json, fields: {}}
+    output:
+      format: json
+      fields:
+        drugs: "187 sci-Plex drug names"
+        perturbation_catalog: "artifact: drugs + SMILES + pathway + held-out flag, cell lines, doses, measured conditions"
+    params:
+      include_embedding_table: {type: bool, default: false, description: "also write all 17869 SMILES of the shipped RDKit embedding table into the artifact"}
+
+default_variant: rdkit_shared_genes
+variants:
+  rdkit_shared_genes:
+    description: >-
+      RDKit features, pre-trained on L1000 and fine-tuned on sci-Plex3, 977 genes shared with L1000
+      (README 'Setting 1'). Default.
+    params: {config_hash: 27b401db1845eea26c102fb614df9c33}
+  rdkit_shared_genes_scratch:
+    description: Same as the default but trained from scratch on sci-Plex3 (no L1000 pre-training).
+    params: {config_hash: 51b81b77079c1060aedb0ee2259008ca}

@@ -1,0 +1,9 @@
+# Scheduler settings (fm_serve.settings.GpuSettings).
+inventory: nvidia-smi        # or "static" with the devices list below
+# devices:
+#   - {index: 0, name: H100, total_mb: 81559}
+allowed_indices: null        # e.g. [0, 1] to keep fm-serve off the other GPUs
+headroom_mb: 1024            # never schedule the last MBs of a GPU
+respect_external_usage: true # count memory used by processes fm-serve did not start
+policy: best_fit             # best_fit | first_fit
+allow_eviction: true         # stop idle models (least recently used first) to make room

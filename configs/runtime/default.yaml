@@ -1,0 +1,33 @@
+# Runtime settings (fm_serve.settings.Settings). Environment variables
+# FM_SERVE_BACKEND / _WEIGHTS_DIR / _DATA_DIR / _STATE_DIR / _IDLE_TTL_S override these.
+# Another profile: configs/runtime/<name>.yaml + FM_SERVE_PROFILE=<name>.
+
+# docker | process | auto. auto = docker when the daemon is reachable,
+# otherwise one virtualenv + process per model.
+backend: auto
+
+# Weights live outside the repository (Hugging Face / URL / S3 / NAS -> local cache).
+# Durable storage next to the repo (/home survives host restarts; /root does not).
+weights_dir: /home/workspace/model_weights
+# Inputs and outputs. Shared with sandboxes at the same absolute path;
+# with the docker backend, request paths must be inside it.
+data_dir: ~/.cache/fm_serve/data
+# venvs, worker specs, logs, per-model scratch. Needs a filesystem that allows exec.
+state_dir: ~/.local/share/fm_serve
+
+auto_download: true     # fetch missing weights on first load
+idle_ttl_s: 600         # unload a model after this many idle seconds (manifest may override)
+reaper_interval_s: 15
+port_range: [18100, 18199]
+
+api_host: 0.0.0.0     # reachable from other hosts/containers; no auth, keep it on a trusted network
+api_port: 8080
+
+docker:
+  network: bridge
+  shm_size: 16g
+  dev_mount: false      # true: mount src/ and the adapter dir over the image copies
+  extra_run_args: []
+
+process:
+  venv_tool: uv

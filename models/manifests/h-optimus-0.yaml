@@ -1,0 +1,66 @@
+schema_version: 1
+id: h-optimus-0
+name: H-optimus-0
+category: pathology
+description: >-
+  Bioptimus ViT-g/14 foundation model for H&E histology, trained on 500k+ slides. Encodes
+  224x224 tiles at 0.5 microns/pixel (20x) into 1536-d embeddings for slide-level models
+  (e.g. TCGA mutation, subtype or survival prediction).
+license: apache-2.0
+source:
+  homepage: https://huggingface.co/bioptimus/H-optimus-0
+  code: https://github.com/bioptimus/releases
+
+adapter:
+  path: models/adaptors/h_optimus_0
+  entrypoint: adapter:HOptimus0Adapter
+
+runtime:
+  python: "3.11"
+  dockerfile: models/adaptors/h_optimus_0/Dockerfile
+  requirements: models/adaptors/h_optimus_0/requirements.txt
+  startup_timeout_s: 600
+  request_timeout_s: 7200
+  idle_ttl_s: 600
+
+resources:
+  # 7.5 GB peak at batch 64 (fp16), measured on the same architecture with random weights;
+  # the real checkpoint could not be downloaded here (gated repo)
+  gpu: {count: 1, memory_mb: 12000}
+  cpu: 8
+  memory_mb: 24000
+
+weights:
+  - name: main
+    source: huggingface
+    repo_id: bioptimus/H-optimus-0
+    revision: b145cc1e6c6b30d3251aa8b1f844e6974188a743
+    allow_patterns: ["config.json", "pytorch_model.bin"]
+    gated: true          # accept the terms on the model page, then set HF_TOKEN in .env
+
+params:
+  embedding_dim: 1536
+  batch_size: 64
+  # normalisation constants of the model (not ImageNet's); same values as
+  # pretrained_cfg.mean/std in the repo's config.json
+  mean: [0.707223, 0.578729, 0.703617]
+  std: [0.211883, 0.230117, 0.177517]
+
+tasks:
+  embed:
+    description: Embed H&E tiles.
+    input:
+      format: image
+      description: RGB tiles, 224x224 at 0.5 microns/pixel. Whole-slide images must be tiled first.
+      fields:
+        image_paths: {type: "list[path]", required: false, description: "tile files"}
+        image_dir: {type: path, required: false, description: "directory searched recursively for png/jpg/tif tiles"}
+    output:
+      format: npy
+      fields:
+        embeddings: "n_tiles x 1536 float32, rows in request order"
+        embeddings_index: "tile paths for the rows"
+    params:
+      batch_size: {type: int, default: 64}
+      num_workers: {type: int, default: 4}
+      resize: {type: bool, default: false, description: "resize + centre-crop tiles that are not 224x224 instead of rejecting them"}

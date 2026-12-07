@@ -1,0 +1,30 @@
+# Dependencies of the `geneformer` package at ctheodoris/Geneformer@1f7fbae
+# (its requirements.txt). The package itself is not pip-installed: cloning the
+# Hub repo would pull every checkpoint through git-lfs. Its code and gene
+# dictionaries are declared as the `code` weight in the manifest instead.
+torch>=2.0.1
+transformers==4.46
+anndata>=0.9
+bitsandbytes>=0.45.5
+datasets>=2.12
+hyperopt>=0.2
+loompy>=3.0
+matplotlib>=3.7
+numpy>=1.23
+optuna>=3.6
+optuna-integration>=3.6
+packaging>=23.0
+pandas>=2.0
+peft>=0.11.1
+pyarrow>=12.0
+pytz>=2023.0
+ray>=2.6
+scanpy>=1.9
+scikit_learn>=1.2
+scipy>=1.10
+seaborn>=0.12
+setuptools>=65.6
+statsmodels>=0.14
+tdigest>=0.5.2
+tensorboard>=2.15
+tqdm>=4.65

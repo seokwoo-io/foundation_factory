@@ -1,0 +1,14 @@
+.env
+__pycache__/
+*.egg-info/
+.pytest_cache/
+# weights never live in the repository
+*.pt
+*.ckpt
+*.safetensors
+*.bin
+*.h5ad
+
+# runtime state never lives in the repository
+/deploy/*.pid
+/deploy/*.sock

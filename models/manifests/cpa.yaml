@@ -1,0 +1,150 @@
+schema_version: 1
+id: cpa
+name: CPA (Combo Sci-Plex)
+version: "0.1"
+category: drug_response
+description: >-
+  Compositional Perturbation Autoencoder trained on Combo Sci-Plex: predicts the single-cell
+  expression response of A549 (lung adenocarcinoma) cells to one drug or a two-drug combination
+  drawn from 17 compounds (HDAC inhibitors, kinase inhibitors, ...; 31 measured conditions),
+  over 5000 highly variable genes. Use it to ask "what does A549 expression look like under
+  drug X (+ drug Y)" including combinations that were never measured. Only A549 and only these
+  drugs are in distribution; run list_perturbations for the valid drug ids.
+# The GitHub repository states BSD-3-Clause (LICENSE file); the PyPI package metadata
+# (pyproject.toml of cpa-tools 0.8.8) says MIT.
+license: bsd-3-clause
+source:
+  homepage: https://cpa-tools.readthedocs.io
+  paper: https://doi.org/10.15252/msb.202211517
+  code: https://github.com/theislab/cpa
+
+adapter:
+  path: models/adaptors/cpa
+  entrypoint: adapter:CPAAdapter
+
+runtime:
+  python: "3.10"                  # cpa-tools 0.8.8 supports >=3.9,<3.11
+  dockerfile: models/adaptors/cpa/Dockerfile
+  requirements: models/adaptors/cpa/requirements.txt
+  startup_timeout_s: 600
+  request_timeout_s: 1800
+  idle_ttl_s: 600
+
+resources:
+  gpu: {count: 1, memory_mb: 1000}   # measured gpu_peak_mb 255 (torch allocations) + CUDA context margin
+  cpu: 4
+  memory_mb: 12000
+
+weights:
+  # NO pretrained Combo Sci-Plex checkpoint is public (the authors' Drive folder only holds the
+  # Kang and Norman2019 models), so this weight is not downloadable. Produce it once with
+  #   <venv>/bin/python models/adaptors/cpa/train_combosciplex.py \
+  #       --data {weights_dir}/cpa/dataset/combo_sciplex_prep_hvg_filtered.h5ad \
+  #       --out  {weights_dir}/cpa/combosciplex
+  # (reproduces docs/tutorials/combosciplex.ipynb; needs `fm-serve download cpa` for the dataset
+  # and `fm-serve build cpa` first). It is a cpa.CPA.save directory: model.pt, CPA_info.json,
+  # history.csv. A `local` weight is used in place and reported missing until it exists.
+  # Once the team uploads the directory to its own storage, replace this entry with
+  # `source: huggingface` (repo_id + revision) or `source: s3` (uri) under the same name.
+  - name: main
+    source: local
+    uri: "{weights_dir}/cpa/combosciplex"
+  # Combo Sci-Plex, preprocessed by the CPA authors (63378 cells x 5000 HVGs, raw counts in
+  # layers['counts']). Needed at inference too: its control cells are the basal population.
+  # Google Drive file 1RRV0_qYKGTvD3oCklKfoZQFYqKJy4l6t; this URL form skips the virus-scan page.
+  - name: dataset
+    source: url
+    url: "https://drive.usercontent.google.com/download?id=1RRV0_qYKGTvD3oCklKfoZQFYqKJy4l6t&export=download&confirm=t"
+    filename: combo_sciplex_prep_hvg_filtered.h5ad
+    sha256: 347f3a0dbfe73fa143adcf0eee54dc21a3a97129e0a77d946800cb8981b32141
+
+params:
+  # obs columns of the bundled dataset (the values train_combosciplex.py passes to setup_anndata)
+  perturbation_key: condition_ID
+  dosage_key: log_dose
+  split_key: split_1ct_MEC
+  name_key: condition
+  control_group: CHEMBL504
+
+tasks:
+  predict_perturbation:
+    description: >-
+      Counterfactual drug / drug-combination response. A basal population (by default the
+      dataset's A549 vehicle-control cells) is encoded, the requested drug embeddings are added
+      in latent space, and the decoder's negative-binomial mean is averaged over the cells.
+      Returns one row per perturbation plus a 'control' row (same cells under vehicle), and the
+      top up/down genes versus that control. Unknown drugs are rejected with the valid list.
+      Every treated cell in the training data has log_dose 3.0, so other doses are extrapolation;
+      combinations flagged 'unseen_combination' were never measured.
+    input:
+      format: json
+      fields:
+        perturbations:
+          type: list
+          required: true
+          description: >-
+            Each item is {"drugs": ["CHEMBL483254", "CHEMBL383824"], "doses": [3.0, 3.0]}
+            (doses optional, default 3.0 = the dataset's log_dose; optional "label"), or
+            {"condition_ID": "CHEMBL483254+CHEMBL383824", "log_dose": "3.0+3.0"}, or the string
+            "CHEMBL483254+CHEMBL383824". One or two drugs. Drug names from list_perturbations
+            (e.g. "Panobinostat") are accepted in place of ids.
+        h5ad_path:
+          type: path
+          required: false
+          description: >-
+            Optional: use these cells as the basal population instead of the dataset controls.
+            Raw counts in layers['counts'] or X; var_names must be Ensembl ids or symbols covering
+            >=95% of the model's 5000 genes (missing genes are zero-filled). The model has only
+            seen A549; other cell types are out of distribution.
+    output:
+      format: npy
+      fields:
+        predicted_expression: >-
+          (n_perturbations + 1) x 5000 float32; rows = perturbation labels then 'control', cols =
+          Ensembl gene ids (predicted_expression.index.json). Default scale log1p: mean over
+          basal cells of log1p(predicted NB mean counts), natural log, NOT depth-normalised
+          (counts are at each basal cell's own library size over the 5000 genes).
+          params.scale=counts gives the mean of the predicted NB mean counts instead.
+        perturbations: >-
+          inline, per perturbation: drugs (id, name, dose), training_status
+          (train | ood | unseen_combination | control), dose_in_training_range,
+          top_changes_vs_control {up, down: [{gene, symbol, delta}]} on the chosen scale
+    params:
+      n_control_cells: {type: int, default: 1000, description: "basal cells sampled without replacement (0 = all; the dataset has 1451 controls)"}
+      seed: {type: int, default: 0, description: seed of the basal-cell sample (the model itself is deterministic)}
+      scale: {type: string, default: log1p, description: "log1p | counts"}
+      top_k: {type: int, default: 20}
+      batch_size: {type: int, default: 1024}
+
+  list_perturbations:
+    description: >-
+      The drugs (ChEMBL id + name) this checkpoint knows, the measured single-drug and
+      combination conditions with their split (train = seen in training, ood = held out),
+      the dose values present in the data, and the control.
+    input: {format: json, fields: {}}
+    output:
+      format: json
+      fields:
+        drugs: "[{id, name}]"
+        measured_conditions: "[{condition_ID, names, log_dose, split, n_cells}]"
+        control: "{id, name, dose}"
+
+  embed:
+    description: >-
+      CPA basal latent (128-d encoder output, adversarially trained to be free of drug
+      information) for cells in an h5ad with raw counts over the model's genes. If obs has
+      'condition_ID' (and optionally 'log_dose') in the dataset's format, the post-perturbation
+      latent is written as well. Trained on A549 only: not a general-purpose cell embedding.
+    input:
+      format: h5ad
+      fields:
+        h5ad_path: {type: path, required: true, description: "raw counts in layers['counts'] or X; var_names = Ensembl ids or symbols"}
+    output:
+      format: npy
+      fields:
+        embeddings: "n_cells x 128 float32 (latent_basal); rows = obs_names"
+        latent_after: "n_cells x 128 float32, only when obs has the perturbation column"
+    params:
+      batch_size: {type: int, default: 1024}
+      perturbation_key: {type: string, default: condition_ID}
+      dosage_key: {type: string, default: log_dose}

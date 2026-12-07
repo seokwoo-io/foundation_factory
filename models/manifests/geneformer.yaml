@@ -1,0 +1,118 @@
+schema_version: 1
+id: geneformer
+name: Geneformer
+category: cell_embedding
+description: >-
+  Transformer pretrained on rank-value encoded single-cell transcriptomes (Theodoris et al.).
+  Produces one embedding per cell from raw counts; each cell is represented by its genes
+  ranked by expression relative to corpus-wide medians.
+license: apache-2.0
+source:
+  homepage: https://huggingface.co/ctheodoris/Geneformer
+  paper: https://doi.org/10.1038/s41586-023-06139-9
+
+adapter:
+  path: models/adaptors/geneformer
+  entrypoint: adapter:GeneformerAdapter
+
+runtime:
+  python: "3.11"
+  dockerfile: models/adaptors/geneformer/Dockerfile
+  requirements: models/adaptors/geneformer/requirements.txt
+  startup_timeout_s: 900
+  request_timeout_s: 7200
+  idle_ttl_s: 600
+
+resources:
+  gpu: {count: 1, memory_mb: 12000}
+  cpu: 8
+  memory_mb: 32000
+
+params:
+  tokenizer_nproc: 4
+
+tasks:
+  embed:
+    description: Embed every cell of an AnnData file.
+    input:
+      format: h5ad
+      description: >-
+        Raw (unnormalised) counts in X for all detected genes (no HVG selection); Ensembl gene ids in
+        a var column or the var index. obs['n_counts'] is used if present, else computed from X.
+        Cells with obs['filter_pass'] != 1 are skipped when that column exists.
+      fields:
+        h5ad_path: {type: path, required: true}
+    output:
+      format: npy
+      fields:
+        embeddings: "n_cells x d float32, rows in input cell order (d: V1-10M=256, V2-104M=768, V2-316M=1152)"
+        embeddings_index: "obs_names for the rows"
+    params:
+      gene_id_column: {type: string, default: ensembl_id, description: "var column with Ensembl ids; falls back to the var index"}
+      batch_size: {type: int, default: null, description: "cells per forward pass; default depends on the variant. GPU memory grows with batch_size x genes detected per cell (up to 4096)"}
+      emb_mode: {type: string, default: null, description: "cls (V2 default) or cell = mean over genes (V1 default)"}
+      emb_layer: {type: int, default: -1, description: "-1 = second-to-last layer (library default), 0 = last"}
+      skip_counts_check: {type: bool, default: false}
+
+default_variant: v2-104m
+variants:
+  v2-104m:
+    description: Geneformer-V2-104M, 768-d, 4096-gene input.
+    params: {subfolder: Geneformer-V2-104M, model_version: V2, batch_size: 32}
+    resources: {gpu: {count: 1, memory_mb: 24000}, cpu: 8, memory_mb: 32000}
+    weights:
+      - name: main
+        source: huggingface
+        repo_id: ctheodoris/Geneformer
+        revision: 1f7fbae4e469a5f4f1af8c111a529cfe1b3829f5
+        allow_patterns: ["Geneformer-V2-104M/config.json", "Geneformer-V2-104M/model.safetensors"]
+      - name: code
+        source: huggingface
+        repo_id: ctheodoris/Geneformer
+        revision: 1f7fbae4e469a5f4f1af8c111a529cfe1b3829f5
+        allow_patterns: ["geneformer/*.py", "geneformer/*.pkl", "geneformer/gene_dictionaries_30m/*", "geneformer/mtl/*"]
+  v2-316m:
+    description: Geneformer-V2-316M, 1152-d, 4096-gene input.
+    params: {subfolder: Geneformer-V2-316M, model_version: V2, batch_size: 16}
+    resources: {gpu: {count: 1, memory_mb: 40000}, cpu: 8, memory_mb: 32000}
+    weights:
+      - name: main
+        source: huggingface
+        repo_id: ctheodoris/Geneformer
+        revision: 1f7fbae4e469a5f4f1af8c111a529cfe1b3829f5
+        allow_patterns: ["Geneformer-V2-316M/config.json", "Geneformer-V2-316M/model.safetensors"]
+      - name: code
+        source: huggingface
+        repo_id: ctheodoris/Geneformer
+        revision: 1f7fbae4e469a5f4f1af8c111a529cfe1b3829f5
+        allow_patterns: ["geneformer/*.py", "geneformer/*.pkl", "geneformer/gene_dictionaries_30m/*", "geneformer/mtl/*"]
+  v2-104m-clcancer:
+    description: Geneformer-V2-104M continually learned on cancer cells, 768-d.
+    params: {subfolder: Geneformer-V2-104M_CLcancer, model_version: V2, batch_size: 32}
+    resources: {gpu: {count: 1, memory_mb: 24000}, cpu: 8, memory_mb: 32000}
+    weights:
+      - name: main
+        source: huggingface
+        repo_id: ctheodoris/Geneformer
+        revision: 1f7fbae4e469a5f4f1af8c111a529cfe1b3829f5
+        allow_patterns: ["Geneformer-V2-104M_CLcancer/config.json", "Geneformer-V2-104M_CLcancer/model.safetensors"]
+      - name: code
+        source: huggingface
+        repo_id: ctheodoris/Geneformer
+        revision: 1f7fbae4e469a5f4f1af8c111a529cfe1b3829f5
+        allow_patterns: ["geneformer/*.py", "geneformer/*.pkl", "geneformer/gene_dictionaries_30m/*", "geneformer/mtl/*"]
+  v1-10m:
+    description: Original Geneformer (30M-cell corpus), 256-d, 2048-gene input, mean-pooled.
+    params: {subfolder: Geneformer-V1-10M, model_version: V1, batch_size: 32}
+    resources: {gpu: {count: 1, memory_mb: 12000}, cpu: 8, memory_mb: 32000}
+    weights:
+      - name: main
+        source: huggingface
+        repo_id: ctheodoris/Geneformer
+        revision: 1f7fbae4e469a5f4f1af8c111a529cfe1b3829f5
+        allow_patterns: ["Geneformer-V1-10M/config.json", "Geneformer-V1-10M/model.safetensors"]
+      - name: code
+        source: huggingface
+        repo_id: ctheodoris/Geneformer
+        revision: 1f7fbae4e469a5f4f1af8c111a529cfe1b3829f5
+        allow_patterns: ["geneformer/*.py", "geneformer/*.pkl", "geneformer/gene_dictionaries_30m/*", "geneformer/mtl/*"]

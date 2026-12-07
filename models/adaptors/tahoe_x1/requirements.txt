@@ -1,0 +1,5 @@
+# Tahoe-x1 pulls torch 2.7.0, transformers 4.51.x and flash-attn 2.7.4.post1
+# through llm-foundry. flash-attn is mandatory (attn_impl: flash, no fallback).
+tahoe-x1==1.0.0
+# llm-foundry imports pkg_resources, removed in setuptools 81
+setuptools<81

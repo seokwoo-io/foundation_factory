@@ -1,0 +1,175 @@
+schema_version: 1
+id: tahoe-x1
+name: Tahoe-x1
+category: cell_embedding
+description: >-
+  Single-cell transcriptomics foundation model from Tahoe Therapeutics, pretrained on
+  Tahoe-100M perturbation data. Produces one L2-normalised embedding per cell from raw counts.
+  Inference samples genes at random, so a cell's embedding shifts slightly (cosine ~0.97-0.99)
+  between requests that differ in seed or cell order.
+license: apache-2.0
+source:
+  homepage: https://huggingface.co/tahoebio/Tahoe-x1
+  code: https://github.com/tahoebio/tahoe-x1
+
+adapter:
+  path: models/adaptors/tahoe_x1
+  entrypoint: adapter:TahoeX1Adapter
+
+runtime:
+  python: "3.11"
+  dockerfile: models/adaptors/tahoe_x1/Dockerfile
+  requirements: models/adaptors/tahoe_x1/requirements.txt
+  pip_args: ["--no-build-isolation-package", "flash-attn"]
+  startup_timeout_s: 900
+  request_timeout_s: 7200
+  idle_ttl_s: 600
+
+resources:
+  gpu: {count: 1, memory_mb: 6000}
+  cpu: 8
+  memory_mb: 32000
+
+params:
+  batch_size: 64
+
+tasks:
+  embed:
+    description: Embed every cell of an AnnData file.
+    input:
+      format: h5ad
+      description: Raw (unnormalised) counts in X; Ensembl gene ids in a var column or the var index.
+      fields:
+        h5ad_path: {type: path, required: true}
+    output:
+      format: npy
+      fields:
+        embeddings: "n_cells x d float32, L2-normalised, rows in input cell order (d: 70m=512, 1b=2048, 3b=2560)"
+        embeddings_index: "obs_names for the rows"
+    params:
+      gene_id_column: {type: string, default: ensembl_id, description: "var column with Ensembl ids; falls back to the var index"}
+      batch_size: {type: int, default: 64}
+      max_length: {type: int, default: null, description: "genes per cell fed to the model; default is the checkpoint's training context"}
+      num_workers: {type: int, default: 4}
+      seed: {type: int, default: 0, description: "gene sampling is random; the same file, seed, batch_size and num_workers reproduce the same embeddings"}
+      skip_counts_check: {type: bool, default: false}
+
+  layer_report:
+    description: >-
+      Report the layer structure available for hidden-state extraction and verify,
+      on the running checkpoint, that cell_emb equals the final-normed CLS of the
+      last block. Cheap; one small forward pass.
+    input:
+      format: h5ad
+      description: A few cells, only used to run one probe forward pass.
+      fields:
+        h5ad_path: {type: path, required: true}
+    output:
+      format: json
+      fields:
+        n_layers: "number of transformer blocks"
+        layer_names: "addressable layer names"
+        d_model: "activation width"
+        cls_identity_check: "measured difference between cell_emb and the normed CLS"
+        module_tree: "the checkpoint's real nn.Module tree (names, types, parameter counts and shapes), for architecture-aware display; repeated identical blocks are reported once with a count"
+    params:
+      gene_id_column: {type: string, default: ensembl_id}
+      probe_cells: {type: int, default: 8}
+      module_depth: {type: int, default: 3, description: "how deep to walk the module tree; deeper nodes are marked truncated"}
+
+  hidden_states:
+    description: >-
+      Extract per-cell activations at one or more transformer blocks. Pooled over
+      sequence positions. Hidden activations are NOT the model's output embedding:
+      the output embedding is the final-normed CLS of the last block.
+    input:
+      format: h5ad
+      description: Raw (unnormalised) counts in X; Ensembl gene ids in a var column or the var index.
+      fields:
+        h5ad_path: {type: path, required: true}
+        layers: {type: list, required: false, description: "layer indices or names; default is the last block"}
+    output:
+      format: npy
+      fields:
+        hidden_layer_<i>: "n_cells x d_model float32, pooled activations at block i, NOT L2-normalised"
+        cell_embeddings: "the model's own output embedding (L2-normalised), for reference"
+        layer_stats: "per-layer mean norm, std, min, max"
+    params:
+      gene_id_column: {type: string, default: ensembl_id}
+      pooling: {type: string, default: cls, description: "cls (token 0, what the model pools) or mean (non-padding positions)"}
+      apply_final_norm: {type: bool, default: false, description: "apply the encoder's final norm to the captured activations"}
+      batch_size: {type: int, default: 32}
+      max_length: {type: int, default: null}
+      num_workers: {type: int, default: 0}
+      seed: {type: int, default: 0}
+      skip_counts_check: {type: bool, default: false}
+
+  optimize_intervention:
+    description: >-
+      Optimise an additive intervention tensor at one transformer block so that the
+      model's output embedding improves a stated objective. Model weights are frozen
+      and the loop refuses to run if any parameter is trainable or receives a
+      gradient. The result is a direction in that layer's activation space: it is not
+      a biological mechanism and does not name an intervention.
+    input:
+      format: h5ad
+      description: Cells providing the baseline state.
+      fields:
+        h5ad_path: {type: path, required: true}
+        layer: {type: int, required: false, description: "layer index or name; default is the last block"}
+        target_vector: {type: path, required: false, description: "path to a .npy of length d_model, or an inline list"}
+    output:
+      format: npy
+      fields:
+        intervention_delta: "the optimised intervention tensor"
+        embedding_before: "output embedding without the intervention"
+        embedding_after: "output embedding with the intervention applied"
+        trajectory: "per-step loss, gradient norm and intervention norm"
+    params:
+      gene_id_column: {type: string, default: ensembl_id}
+      objective: {type: string, default: target_embedding_cosine, description: "target_embedding_cosine | direction_projection"}
+      steps: {type: int, default: 100}
+      lr: {type: float, default: 0.05}
+      l1: {type: float, default: 0.001, description: "sparsity penalty on the intervention"}
+      l2: {type: float, default: 0.001}
+      max_norm: {type: float, default: null, description: "cap on the intervention L2 norm"}
+      scope: {type: string, default: shared, description: "shared (one vector for all cells and positions) or per_position"}
+      batch_size: {type: int, default: 32}
+      max_batches: {type: int, default: 1, description: "batches per optimisation step; keeps the loop affordable"}
+      max_length: {type: int, default: null}
+      num_workers: {type: int, default: 0}
+      seed: {type: int, default: 0}
+      skip_counts_check: {type: bool, default: false}
+
+default_variant: 70m
+variants:
+  70m:
+    description: Tx1-70M, 512-d embeddings, 0.3 GB weights.
+    params: {model_size: 70m}
+    resources: {gpu: {count: 1, memory_mb: 6000}, cpu: 8, memory_mb: 32000}
+    weights:
+      - name: main
+        source: huggingface
+        repo_id: tahoebio/Tahoe-x1
+        revision: d218a580b9c2500ae9dfc8367a398545e6f017a8
+        allow_patterns: ["70m-model/model.safetensors", "70m-model/*.yml", "70m-model/vocab.json"]
+  1b:
+    description: Tx1-1B, 2048-d embeddings, 5.4 GB weights.
+    params: {model_size: 1b, batch_size: 32}
+    resources: {gpu: {count: 1, memory_mb: 16000}, cpu: 8, memory_mb: 48000}
+    weights:
+      - name: main
+        source: huggingface
+        repo_id: tahoebio/Tahoe-x1
+        revision: d218a580b9c2500ae9dfc8367a398545e6f017a8
+        allow_patterns: ["1b-model/model.safetensors", "1b-model/*.yml", "1b-model/vocab.json"]
+  3b:
+    description: Tx1-3B, 2560-d embeddings, 10.9 GB weights, 2048-gene context.
+    params: {model_size: 3b, batch_size: 16}
+    resources: {gpu: {count: 1, memory_mb: 32000}, cpu: 8, memory_mb: 64000}
+    weights:
+      - name: main
+        source: huggingface
+        repo_id: tahoebio/Tahoe-x1
+        revision: d218a580b9c2500ae9dfc8367a398545e6f017a8
+        allow_patterns: ["3b-model/model.safetensors", "3b-model/*.yml", "3b-model/vocab.json"]

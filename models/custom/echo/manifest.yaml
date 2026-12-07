@@ -1,0 +1,45 @@
+# Template for a custom model, and the smoke test for the execution plane:
+#   fm-serve run echo echo -i text=hello
+# Copy this directory, change `id`, and write your adapter.
+schema_version: 1
+id: echo
+name: Echo
+category: other
+description: Dependency-free CPU model that returns its input. Template and smoke test.
+license: apache-2.0
+
+adapter:
+  path: models/custom/echo
+  entrypoint: adapter:EchoAdapter
+
+runtime:
+  # No requirements/dockerfile: the process backend runs it with the
+  # control-plane interpreter. Real models declare both.
+  startup_timeout_s: 60
+  request_timeout_s: 60
+  idle_ttl_s: 60
+
+resources:
+  gpu: {count: 0, memory_mb: 0}
+  cpu: 1
+  memory_mb: 512
+
+weights: []
+
+params:
+  prefix: ""
+
+tasks:
+  echo:
+    description: Return the input text, optionally repeated.
+    input:
+      format: json
+      fields:
+        text: {type: string, required: true}
+    output:
+      format: json
+      fields:
+        text: {type: string}
+    params:
+      repeat: {type: int, default: 1}
+      sleep_s: {type: float, default: 0, description: simulate a slow model}

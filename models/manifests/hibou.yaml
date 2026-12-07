@@ -1,0 +1,78 @@
+schema_version: 1
+id: hibou
+name: Hibou
+category: pathology
+description: >-
+  HistAI DINOv2-with-registers foundation models for histopathology (H&E and non-H&E stains),
+  trained on 1M+ proprietary slides. Encodes 224x224 tiles into embeddings for slide-level
+  models (e.g. on TCGA).
+license: apache-2.0
+source:
+  homepage: https://huggingface.co/histai/hibou-L
+  code: https://github.com/HistAI/hibou
+  paper: https://arxiv.org/abs/2406.05074
+
+adapter:
+  path: models/adaptors/hibou
+  entrypoint: adapter:HibouAdapter
+
+runtime:
+  python: "3.11"
+  dockerfile: models/adaptors/hibou/Dockerfile
+  requirements: models/adaptors/hibou/requirements.txt
+  startup_timeout_s: 600
+  request_timeout_s: 7200
+  idle_ttl_s: 600
+
+resources:
+  # estimates (fp32, batch 64): not measured, the repos are gated
+  gpu: {count: 1, memory_mb: 8000}
+  cpu: 8
+  memory_mb: 16000
+
+params:
+  batch_size: 64
+
+tasks:
+  embed:
+    description: Embed histology tiles.
+    input:
+      format: image
+      description: >-
+        RGB tiles. The model's image processor resizes to 224 and centre-crops, so tiles should
+        already be about 224x224 at the magnification you want. Whole-slide images must be tiled first.
+      fields:
+        image_paths: {type: "list[path]", required: false, description: "tile files"}
+        image_dir: {type: path, required: false, description: "directory searched recursively for png/jpg/tif tiles"}
+    output:
+      format: npy
+      fields:
+        embeddings: "n_tiles x d float32 (pooler_output), rows in request order (d: b=768, L=1024)"
+        embeddings_index: "tile paths for the rows"
+    params:
+      batch_size: {type: int, default: 64}
+
+default_variant: l
+variants:
+  l:
+    description: Hibou-L (ViT-L/14), 1024-d.
+    params: {embedding_dim: 1024}
+    resources: {gpu: {count: 1, memory_mb: 8000}, cpu: 8, memory_mb: 16000}
+    weights:
+      - name: main
+        source: huggingface
+        repo_id: histai/hibou-L
+        revision: 31a3b9fee16554c8552cb643d311733bce8faf7c
+        allow_patterns: ["config.json", "preprocessor_config.json", "model.safetensors", "*.py"]
+        gated: true        # accept the terms on the model page, then set HF_TOKEN in .env
+  b:
+    description: Hibou-B (ViT-B/14), 768-d.
+    params: {embedding_dim: 768}
+    resources: {gpu: {count: 1, memory_mb: 6000}, cpu: 8, memory_mb: 16000}
+    weights:
+      - name: main
+        source: huggingface
+        repo_id: histai/hibou-b
+        revision: 7fdc8cce365ebfd9e7e60ee6ee9a8d4d59388f3c
+        allow_patterns: ["config.json", "preprocessor_config.json", "model.safetensors", "*.py"]
+        gated: true        # accept the terms on the model page, then set HF_TOKEN in .env

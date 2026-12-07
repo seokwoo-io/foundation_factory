@@ -1,0 +1,79 @@
+schema_version: 1
+id: admet-ai
+name: ADMET-AI
+category: admet
+description: >-
+  ADMET-AI v2 (Swanson et al., Bioinformatics 2024): Chemprop v2 multitask ensembles trained on
+  the Therapeutics Data Commons ADMET datasets, predicting absorption, distribution, metabolism,
+  excretion and toxicity endpoints plus RDKit physicochemical descriptors from a SMILES string.
+  Not a foundation model: one supervised model set per endpoint group. v2 was retrained with
+  Chemprop v2 (no RDKit fingerprints), so values differ from the v1 paper and web server.
+  Use list_endpoints to read what each column means (classification probability vs regression
+  value, units) before interpreting predictions.
+license: mit
+source:
+  homepage: https://admet.ai.greenstonebio.com
+  paper: https://doi.org/10.1093/bioinformatics/btae416
+  code: https://github.com/swansonk14/admet_ai
+
+adapter:
+  path: models/adaptors/admet_ai
+  entrypoint: adapter:AdmetAiAdapter
+
+runtime:
+  python: "3.11"
+  dockerfile: models/adaptors/admet_ai/Dockerfile
+  requirements: models/adaptors/admet_ai/requirements.txt
+  startup_timeout_s: 600
+  request_timeout_s: 3600
+  idle_ttl_s: 600
+
+resources:
+  gpu: {count: 1, memory_mb: 2000}
+  cpu: 4
+  memory_mb: 8000
+
+# The trained ensembles ship inside the pinned admet-ai wheel
+# (admet_ai/resources/models/...), so there is nothing to download.
+weights: []
+
+params:
+  batch_size: 256
+
+tasks:
+  predict_admet:
+    description: >-
+      Predict every ADMET endpoint for a list of molecules. Classification endpoints return a
+      probability in [0, 1]; regression endpoints return a value in the endpoint's own units
+      (see list_endpoints). Optionally adds DrugBank-approved-drug percentiles per endpoint.
+    input:
+      format: json
+      description: SMILES strings, inline or as a CSV column. Invalid SMILES are rejected (422) with the offending string.
+      fields:
+        smiles: {type: "list[string]", required: false, description: "inline SMILES"}
+        smiles_csv_path: {type: path, required: false, description: "CSV with a SMILES column (params.smiles_column)"}
+    output:
+      format: csv
+      fields:
+        predictions: "CSV: one row per input SMILES (input order), one column per endpoint and physchem descriptor"
+        predictions_inline: "the same table inline as outputs.predictions when there are at most params.inline_max rows"
+        n_molecules: "int"
+        n_properties: "int"
+    params:
+      smiles_column: {type: string, default: smiles}
+      include_physchem: {type: bool, default: true, description: "append RDKit physicochemical descriptors"}
+      drugbank_percentiles: {type: bool, default: false, description: "also return each prediction's percentile among DrugBank approved drugs"}
+      inline_max: {type: int, default: 20}
+      batch_size: {type: int, default: 256}
+
+  list_endpoints:
+    description: >-
+      The endpoints this model predicts, with task type (classification or regression), units,
+      the TDC dataset each comes from, and a one-line meaning. Read this before interpreting
+      predict_admet output.
+    input: {format: json, fields: {}}
+    output:
+      format: json
+      fields:
+        endpoints: "[{name, task, category, units, dataset, description}]"
+        physchem: "[names of RDKit descriptors appended when include_physchem=true]"

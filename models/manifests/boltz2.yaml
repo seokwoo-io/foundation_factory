@@ -1,0 +1,115 @@
+schema_version: 1
+id: boltz2
+name: Boltz-2
+category: structure
+description: >-
+  Boltz-2 (MIT, Passaro et al. 2025): biomolecular co-folding model that predicts the 3D
+  structure of protein / nucleic-acid / small-molecule complexes and, for a protein-ligand
+  pair, a binding-affinity estimate. Affinity outputs are two numbers with different uses:
+  affinity_probability_binary (0-1) separates binders from decoys (hit discovery);
+  affinity_pred_value is log10(IC50 in uM) for ranking analogues of one series. Only
+  protein targets are supported for affinity, ligands must have at most 128 atoms (the
+  authors recommend at most 56). By default no multiple-sequence alignment is used
+  (params.msa_mode=empty), which the authors say reduces accuracy; msa_mode=server sends the
+  protein sequences to the public ColabFold MMseqs2 server, msa_mode=provided reads .a3m
+  files you supply. Predictions are models, not measurements: report them with confidence
+  metrics (confidence_score, iptm, complex_plddt).
+license: mit
+source:
+  homepage: https://github.com/jwohlwend/boltz
+  paper: https://doi.org/10.1101/2025.06.14.659707
+  code: https://github.com/jwohlwend/boltz
+
+adapter:
+  path: models/adaptors/boltz2
+  entrypoint: adapter:Boltz2Adapter
+
+runtime:
+  python: "3.11"
+  dockerfile: models/adaptors/boltz2/Dockerfile
+  requirements: models/adaptors/boltz2/requirements.txt
+  startup_timeout_s: 1800      # first start unpacks the CCD molecule archive into work_dir
+  request_timeout_s: 7200
+  idle_ttl_s: 900
+
+resources:
+  # 4.2 GB peak (nvidia-smi) for a 260-residue protein + 1 ligand, 200 steps, 1 sample, no MSA.
+  # Larger complexes, MSAs or several diffusion samples use more: reserve 12 GB.
+  gpu: {count: 1, memory_mb: 12000}
+  cpu: 8
+  memory_mb: 48000
+
+weights:
+  - name: main
+    source: huggingface
+    repo_id: boltz-community/boltz-2
+    revision: 6fdef46d763fee7fbb83ca5501ccceff43b85607
+    allow_patterns: ["boltz2_conf.ckpt", "boltz2_aff.ckpt", "mols.tar"]
+
+params:
+  recycling_steps: 3
+  sampling_steps: 200
+  diffusion_samples: 1
+  msa_server_url: https://api.colabfold.com
+
+tasks:
+  predict_structure:
+    description: >-
+      Predict the structure of one complex. Entities are protein / dna / rna chains by
+      sequence and ligands by SMILES or CCD code. Returns mmCIF (or PDB) models plus the
+      confidence metrics.
+    input:
+      format: json
+      description: Either inputs.entities (list) or inputs.yaml_path (a Boltz input YAML, used as is).
+      fields:
+        entities: {type: "list[object]", required: false, description: "[{type: protein|dna|rna|ligand, id: 'A', sequence: '...'} | {type: ligand, id: 'B', smiles: '...'} | {type: ligand, id: 'C', ccd: 'ATP'}]; optional msa: path to .a3m for a protein"}
+        yaml_path: {type: path, required: false, description: "Boltz input YAML (schema: docs/prediction.md in the Boltz repo)"}
+    output:
+      format: mmcif
+      fields:
+        structures: "one <name>_model_<k>.cif (or .pdb) per diffusion sample, ranked by confidence"
+        confidence: "confidence_<name>_model_<k>.json per sample"
+        confidence_score: "inline: 0.8*complex_plddt + 0.2*iptm of the best model"
+        ptm: "inline"
+        iptm: "inline (interface pTM; null for a single chain)"
+        complex_plddt: "inline"
+        ligand_iptm: "inline"
+    params:
+      msa_mode: {type: string, default: empty, description: "empty (single sequence) | server (ColabFold MMseqs2 API; sequences leave this host) | provided (entities[].msa paths)"}
+      recycling_steps: {type: int, default: 3}
+      sampling_steps: {type: int, default: 200}
+      diffusion_samples: {type: int, default: 1}
+      output_format: {type: string, default: mmcif, description: "mmcif | pdb"}
+      seed: {type: int, default: null}
+      use_potentials: {type: bool, default: false, description: "inference-time physical potentials (slower, better stereochemistry)"}
+
+  predict_affinity:
+    description: >-
+      Predict structure and binding affinity for one protein target and one small-molecule
+      ligand. The ligand chain named in inputs.binder must be given by SMILES or CCD and have
+      at most 128 atoms.
+    input:
+      format: json
+      description: Same as predict_structure, plus the binder chain id.
+      fields:
+        entities: {type: "list[object]", required: false}
+        yaml_path: {type: path, required: false, description: "YAML that already contains a properties.affinity block"}
+        binder: {type: string, required: false, description: "ligand chain id (required with inputs.entities)"}
+    output:
+      format: mmcif
+      fields:
+        structures: "as predict_structure"
+        affinity: "affinity_<name>.json"
+        affinity_pred_value: "inline: log10(IC50 in uM); lower = tighter. pIC50-style kcal/mol conversion: (6 - y) * 1.364"
+        affinity_probability_binary: "inline: probability the ligand is a binder (0-1)"
+        confidence_score: "inline"
+        iptm: "inline"
+    params:
+      msa_mode: {type: string, default: empty}
+      recycling_steps: {type: int, default: 3}
+      sampling_steps: {type: int, default: 200}
+      diffusion_samples: {type: int, default: 1}
+      output_format: {type: string, default: mmcif}
+      seed: {type: int, default: null}
+      use_potentials: {type: bool, default: false}
+      affinity_mw_correction: {type: bool, default: false, description: "Boltz --affinity_mw_correction"}
